@@ -1573,16 +1573,21 @@ def inventory_collab_view(request):
         array = []
         data = []
 
-        # Genetic Algorithm Calculation
-        pop_size = int(request.POST['population_size'])
-        num_generations = int(request.POST['num_generations'])
-        crossover_rate = float(request.POST['crossover_rate'])
-        mutation_rate = float(request.POST['mutation_rate'])
+        # ── AFTER (add DIO tuning step) ─────────────────────────────────────────
+        # The user's form values become DIO's *search budget*, not the GA params.
+        dio_pack_size  = int(request.POST.get('dio_pack_size',  8))
+        dio_iterations = int(request.POST.get('dio_iterations', 10))
 
         # Outlets
-        # main_outlet = Outlet.objects.filter(id=3)
         outlets = Outlet.objects.all()
-        # outlets = Outlet.objects.exclude(id=3)
+
+        items = Item.objects.filter(type="JADI")
+
+        # Prefetch outlet items to avoid per-iteration DB hits
+        outlet_items = OutletItem.objects.filter(item__type="JADI")
+        outlet_item_map = {
+            (oi.outlet_id, oi.item_id): oi for oi in outlet_items
+        }
 
         if request.user.employee.role == 'superadmin':
             # Initialize a dictionary to hold the aggregated total data
@@ -1599,23 +1604,84 @@ def inventory_collab_view(request):
             outlet_best_s = 0
             outlet_best_S = 0
 
+            # ── STEP 1: Run DIO once per item using all-outlet aggregated data ──
+            optimized_params = {}  # keyed by item.id
+
+            for item in items:
+                try:
+                    # Aggregate sales across ALL outlets for DIO tuning
+                    all_sales = Sales.objects.filter(item_id=item.id)
+                    sales_list_all = [sale.amount for sale in all_sales]
+
+                    if not sales_list_all:
+                        # Fallback to safe defaults if no sales data
+                        optimized_params[item.id] = {
+                            'population_size': 30,
+                            'num_generations': 50,
+                            'crossover_rate':  0.8,
+                            'mutation_rate':   0.1,
+                        }
+                        continue
+
+                    total_sales_all = sum(sales_list_all)
+                    standar_deviasi_all = np.std(sales_list_all) if len(sales_list_all) > 1 else (sales_list_all[0] if sales_list_all else 1)
+
+                    # Build aggregated daily sales/purchases for DIO
+                    sales_data_all = Sales.objects.filter(item_id=item.id).values('created_at').annotate(total_sales=Sum('amount'))
+                    purchases_data_all = Purchase.objects.filter(item_id=item.id).values('created_at').annotate(total_purchases=Sum('amount'))
+
+                    sales_dict_all = {s['created_at'].date(): s['total_sales'] for s in sales_data_all}
+                    purchases_dict_all = {p['created_at'].date(): p['total_purchases'] for p in purchases_data_all}
+
+                    start_date = min(sales_dict_all.keys(), default=datetime.today().date())
+                    end_date = start_date + timedelta(days=59)
+
+                    agg_daily_sales = []
+                    agg_daily_purchases = []
+                    current_date = start_date
+                    while current_date <= end_date:
+                        agg_daily_sales.append(sales_dict_all.get(current_date, 0))
+                        agg_daily_purchases.append(purchases_dict_all.get(current_date, 0))
+                        current_date += timedelta(days=1)
+
+                    # Use a representative product dict for DIO
+                    # biaya_simpan/biaya_order don't affect hyperparameter quality much
+                    dio_product = {
+                        'nama_barang': item.name,
+                        'biaya_pesan': item.biaya_pesan,
+                        'biaya_order': 10000,
+                        'permintaan_baku': total_sales_all,
+                        'biaya_simpan': 2000,
+                        'biaya_kekurangan': round((item.price * 7.5 / 100) + item.price),
+                        'harga_produk': item.price,
+                        'lead_time': item.lead_time / 100,
+                        'standar_deviasi': standar_deviasi_all,
+                    }
+
+                    # ── DIO runs ONCE per item, not per outlet ──
+                    best_params, dio_cost, dio_stockout, dio_history = dio_optimize_hyperparams(
+                        product_data    = dio_product,
+                        daily_sales     = agg_daily_sales,
+                        daily_purchases = agg_daily_purchases,
+                        pack_size       = dio_pack_size,
+                        max_iterations  = dio_iterations,
+                    )
+
+                    optimized_params[item.id] = best_params
+
+                except Exception as e:
+                    # Never let one bad item block the rest
+                    optimized_params[item.id] = {
+                        'population_size': 30,
+                        'num_generations': 50,
+                        'crossover_rate':  0.8,
+                        'mutation_rate':   0.1,
+                    }
+
             data_all = []
             for outlet in outlets:
-                biaya_simpan = 0
-                if (outlet.id == 3):
-                    biaya_simpan = 5000
-                elif (outlet.id == 5):
-                    biaya_simpan = 1800
-                elif (outlet.id == 6):
-                    biaya_simpan = 2000
-                elif (outlet.id == 7):
-                    biaya_simpan = 1500
-
-                biaya_order = 0
-                if (outlet.id == 3):
-                    biaya_order = 20000
-                else:
-                    biaya_order = 10000
+                biaya_simpan = {3: 5000, 5: 1800, 6: 2000, 7: 1500}.get(outlet.id, 2000)
+                biaya_order  = 20000 if outlet.id == 3 else 10000
 
                 # Initialize an empty list to hold the combined inventory levels for this outlet
                 first_combined_inventory_level = [0] * 60
@@ -1634,49 +1700,37 @@ def inventory_collab_view(request):
                 # try:
                 # Reset data for the current outlet
                 data = []
-                
-                # Fetch items
-                items = Item.objects.filter(type="JADI")
-                
+
                 # for item in items:
                 for item_index, item in enumerate(items):
-                    # item = items[3]
-                    # Fetch sales and sales data directly from the database
-                    sales = Sales.objects.filter(outlet_id=outlet.id, item_id=item.id)
-                    outlet_item = OutletItem.objects.filter(outlet=outlet.id, item=item.id).first()
+                    outlet_item = outlet_item_map.get((outlet.id, item.id))
+                    if not outlet_item:
+                        continue
 
-                    # return HttpResponse(outlet_item.id)
-
-                    sales_list = [sale.amount for sale in sales]
-                    total_sales = sum(sales_list)
-                    standar_deviasi = np.std(sales_list) if len(sales_list) > 1 else (sales_list[0] if sales_list else 1)
-
-                    # Fetch sales data
                     sales_data = Sales.objects.filter(outlet_id=outlet.id, item_id=item.id).values('created_at').annotate(total_sales=Sum('amount'))
-
-                    # Fetch pruchases data
                     purchases_data = Purchase.objects.filter(outlet_id=outlet.id, item_id=item.id).values('created_at').annotate(total_purchases=Sum('amount'))
 
-                    # Convert to a dictionary with date as key
-                    sales_dict = {sale['created_at'].date(): sale['total_sales'] for sale in sales_data}
-                    purchases_dict = {purchase['created_at'].date(): purchase['total_purchases'] for purchase in purchases_data}
+                    sales_dict     = {s['created_at'].date(): s['total_sales'] for s in sales_data}
+                    purchases_dict = {p['created_at'].date(): p['total_purchases'] for p in purchases_data}
+
+                    sales_list      = list(sales_dict.values())
+                    total_sales     = sum(sales_list)
+                    standar_deviasi = np.std(sales_list) if len(sales_list) > 1 else (sales_list[0] if sales_list else 1)
+
+                    if not sales_list:
+                        continue
 
                     # Determine the date range (assuming you want the last 7 days)
                     start_date = min(sales_dict.keys(), default=datetime.today().date())
                     end_date = start_date + timedelta(days=59)
+                    current_date = start_date
 
                     # Generate the daily sales array
-                    daily_sales = []
-                    current_date = start_date
-                    while current_date <= end_date:
-                        daily_sales.append(sales_dict.get(current_date, 0))  # Get sales or default to 0
-                        current_date += timedelta(days=1)
-
-                    # Generate the daily purchases array
+                    daily_sales     = []
                     daily_purchases = []
-                    current_date = start_date
                     while current_date <= end_date:
-                        daily_purchases.append(purchases_dict.get(current_date, 0))  # Get purchases or default to 0
+                        daily_sales.append(sales_dict.get(current_date, 0))
+                        daily_purchases.append(purchases_dict.get(current_date, 0))
                         current_date += timedelta(days=1)
 
                     # Prepare data for periodic review processing
@@ -1684,17 +1738,20 @@ def inventory_collab_view(request):
                         'nama_barang': item.name,
                         'biaya_pesan': item.biaya_pesan,
                         'permintaan_baku': total_sales,
-                        'biaya_simpan': biaya_simpan,  # Static value as per your example
+                        'biaya_simpan': biaya_simpan,
                         'biaya_order': biaya_order,
                         'biaya_kekurangan': round((item.price * 7.5 / 100) + item.price),
                         'harga_produk': item.price,
-                        # 'lead_time': (10 - outlet_item.lead_time) / 100 if outlet_item.lead_time < 10 else (20 - outlet_item.lead_time) / 100,  # Adjusted for percentage
                         'lead_time': outlet_item.lead_time / 100,
                         'standar_deviasi': standar_deviasi,
                     }
 
-                    # return HttpResponse(product['permintaan_baku'])
-                    # return HttpResponse(sum(daily_sales))
+                    # ── Use pre-computed DIO params — no DIO call here ──
+                    params          = optimized_params[item.id]
+                    pop_size        = params['population_size']
+                    num_generations = params['num_generations']
+                    crossover_rate  = params['crossover_rate']
+                    mutation_rate   = params['mutation_rate']
 
                     # try:
                     (tp_list, to_list, data_list, demand_result_list, orders_lost_list, 
@@ -1703,25 +1760,6 @@ def inventory_collab_view(request):
                     best_total_cost, best_to, best_R, best_s, best_S, best_T, first_R, first_s, first_S, first_T, first_purchases_freq, first_total_lost, first_demand, first_purchases_total, first_inventory_level_list, first_restock_data, first_calc_duration, best_calc_duration) = genetic_algorithm(
                         product, pop_size, num_generations, crossover_rate, mutation_rate, daily_sales, daily_purchases
                     )
-
-                    # temp = genetic_algorithm(product, pop_size, num_generations, crossover_rate, mutation_rate, daily_sales)
-
-                    # first_demand, first_R, first_s, first_S = genetic_algorithm(product, pop_size, num_generations, crossover_rate, mutation_rate, daily_sales)
-
-                    # temp_data = {
-                        # 'first_inventory_level_list': first_inventory_level_list,
-                        # 'daily_purchases': daily_purchases,
-                        # 'first_R': first_R,
-                        # 'first_s': first_s,
-                        # 'first_S': first_S
-                    # }
-
-                    # return HttpResponse(temp * 1000)
-                    # return HttpResponse(', '.join(map(str, daily_sales)))
-                    # return JsonResponse(temp_data)
-
-                    # return HttpResponse(temp_R)
-                    # return HttpResponse(', '.join(map(str, sales_list)))
 
                     # FIRST DATA
                     temp_first_start_time = time.time()
@@ -3384,3 +3422,150 @@ def inventory_collab_input_view(request):
     }
 
     return render(request, 'inventory_collab/index-input.html', context)
+
+
+# ─────────────────────────────────────────────
+# DHOLES-INSPIRED OPTIMIZATION (DIO)
+# Optimizes GA hyperparameters before the main GA run
+# ─────────────────────────────────────────────
+
+def dio_fitness(product_data, daily_sales, daily_purchases,
+                population_size, num_generations, crossover_rate, mutation_rate):
+    """
+    Returns (best_cost, best_stockout) — both minimized.
+    Combined into a single score: cost + penalty * stockout
+    """
+    try:
+        result = genetic_algorithm(
+            product_data, population_size, num_generations,
+            crossover_rate, mutation_rate, daily_sales, daily_purchases
+        )
+        best_cost     = result[16]  # best_total_cost
+        best_stockout = result[17]  # best_to (total stockout from min_fitness)
+
+        # Weighted combined score — adjust stockout_penalty to taste
+        stockout_penalty = 500
+        score = best_cost + (stockout_penalty * best_stockout)
+        return score, best_cost, best_stockout
+    except Exception:
+        return float('inf'), float('inf'), float('inf')
+
+
+def dio_optimize_hyperparams(product_data, daily_sales, daily_purchases, pack_size=8, max_iterations=10, scout_ratio=0.3, alpha=0.6, beta=0.3):
+    """
+    Fully randomized DIO — no user-supplied hyperparameter hints.
+    Each dhole is initialized randomly within search bounds.
+    Optimizes for minimum inventory cost + minimum stockout.
+    """
+
+    bounds = {
+        'pop_size': (10,  100),
+        'num_gen':  (10,  200),
+        'cr':       (0.40, 0.95),
+        'mr':       (0.01, 0.50),
+    }
+
+    def random_dhole():
+        return [
+            random.randint(*bounds['pop_size']),
+            random.randint(*bounds['num_gen']),
+            random.uniform(*bounds['cr']),
+            random.uniform(*bounds['mr']),
+        ]
+
+    # ── Initialize pack fully at random ───────────────────────────────────
+    pack      = [random_dhole() for _ in range(pack_size)]
+    fitnesses = []
+    raw_costs = []
+    raw_stockouts = []
+
+    for d in pack:
+        score, cost, stockout = dio_fitness(
+            product_data, daily_sales, daily_purchases,
+            int(d[0]), int(d[1]), d[2], d[3]
+        )
+        fitnesses.append(score)
+        raw_costs.append(cost)
+        raw_stockouts.append(stockout)
+
+    best_idx      = int(np.argmin(fitnesses))
+    best_pos      = pack[best_idx][:]
+    best_score    = fitnesses[best_idx]
+    best_cost     = raw_costs[best_idx]
+    best_stockout = raw_stockouts[best_idx]
+
+    history = [{
+        'score':    best_score,
+        'cost':     best_cost,
+        'stockout': best_stockout,
+    }]
+
+    n_scouts = max(1, int(pack_size * scout_ratio))
+
+    # ── Main hunting loop ─────────────────────────────────────────────────
+    for _ in range(max_iterations):
+
+        centroid = [
+            np.mean([d[i] for d in pack])
+            for i in range(4)
+        ]
+
+        scout_indices = set(random.sample(range(pack_size), n_scouts))
+
+        for idx in range(pack_size):
+            if idx in scout_indices:
+                new_pos = random_dhole()
+            else:
+                noise_scale = [2, 5, 0.02, 0.02]
+                new_pos = [
+                    pack[idx][i]
+                    + alpha * (best_pos[i] - pack[idx][i])
+                    + beta  * (centroid[i] - pack[idx][i])
+                    + random.gauss(0, noise_scale[i])
+                    for i in range(4)
+                ]
+
+            ps, ng, cr, mr = clip_hyperparams(
+                new_pos[0], new_pos[1], new_pos[2], new_pos[3]
+            )
+            new_pos = [ps, ng, cr, mr]
+
+            new_score, new_cost, new_stockout = dio_fitness(
+                product_data, daily_sales, daily_purchases,
+                int(new_pos[0]), int(new_pos[1]), new_pos[2], new_pos[3]
+            )
+
+            if new_score < fitnesses[idx]:
+                pack[idx]         = new_pos
+                fitnesses[idx]    = new_score
+                raw_costs[idx]    = new_cost
+                raw_stockouts[idx]= new_stockout
+
+                if new_score < best_score:
+                    best_pos      = new_pos[:]
+                    best_score    = new_score
+                    best_cost     = new_cost
+                    best_stockout = new_stockout
+
+        history.append({
+            'score':    best_score,
+            'cost':     best_cost,
+            'stockout': best_stockout,
+        })
+
+    best_params = {
+        'population_size': int(best_pos[0]),
+        'num_generations': int(best_pos[1]),
+        'crossover_rate':  round(best_pos[2], 4),
+        'mutation_rate':   round(best_pos[3], 4),
+    }
+
+    return best_params, best_cost, best_stockout, history
+
+def clip_hyperparams(pop_size, num_gen, cr, mr):
+    """Clamp hyperparameters to valid ranges."""
+    pop_size = int(np.clip(round(pop_size), 10, 100))
+    num_gen  = int(np.clip(round(num_gen),  10, 200))
+    cr       = float(np.clip(cr, 0.4, 0.95))
+    mr       = float(np.clip(mr, 0.01, 0.5))
+    return pop_size, num_gen, cr, mr

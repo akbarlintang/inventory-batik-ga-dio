@@ -43,37 +43,62 @@
         
         <form method="post" enctype="multipart/form-data">
             {% csrf_token %}
-            <!-- <div class="form-group">
-                <label for="exampleFormControlFile1">Input file</label>
-                <input type="file" name="file" class="form-control-file" id="exampleFormControlFile1">
-            </div> -->
 
             <div class="row">
                 <div class="col-6">
                     <div class="form-group">
-                        <label for="num_generations">Number of Generation</label>
-                        <input type="number" name="num_generations" class="form-control-file" id="num_generations" placeholder="10" required>
+                        <label for="dio_pack_size">Pack Size (Dholes)</label>
+                        <input type="number" name="dio_pack_size" class="form-control-file" 
+                            id="dio_pack_size" placeholder="8" value="8" required>
+                        <small class="text-muted">Number of dholes searching simultaneously</small>
+                    </div>
+                </div>
+                <div class="col-6">
+                    <div class="form-group">
+                        <label for="dio_iterations">Hunting Iterations</label>
+                        <input type="number" name="dio_iterations" class="form-control-file" 
+                            id="dio_iterations" placeholder="10" value="10" required>
+                        <small class="text-muted">How many rounds DIO searches for best hyperparameters</small>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Read-only display — filled by DIO after calculation -->
+            <div class="row mt-3">
+                <div class="col-12 mb-2">
+                    <small class="text-muted font-italic">
+                        GA hyperparameters below are automatically optimized by DIO
+                    </small>
+                </div>
+                <div class="col-6">
+                    <div class="form-group">
+                        <label for="num_generations">Number of Generations</label>
+                        <input type="number" name="num_generations" class="form-control-file bg-light" 
+                            id="num_generations" placeholder="— auto —" disabled>
                     </div>
                 </div>
                 <div class="col-6">
                     <div class="form-group">
                         <label for="population_size">Population Size</label>
-                        <input type="number" name="population_size" class="form-control-file" id="population_size" placeholder="10" required>
+                        <input type="number" name="population_size" class="form-control-file bg-light" 
+                            id="population_size" placeholder="— auto —" disabled>
                     </div>
                 </div>
             </div>
-            
+
             <div class="row">
                 <div class="col-6">
                     <div class="form-group">
-                        <label for="crossover_rate">Crossover Rate (0-1)</label>
-                        <input type="text" name="crossover_rate" class="form-control-file" id="crossover_rate" placeholder="0.8" required>
+                        <label for="crossover_rate">Crossover Rate</label>
+                        <input type="text" name="crossover_rate" class="form-control-file bg-light" 
+                            id="crossover_rate" placeholder="— auto —" disabled>
                     </div>
                 </div>
                 <div class="col-6">
                     <div class="form-group">
-                        <label for="mutation_rate">Mutation Rate (0-1)</label>
-                        <input type="text" name="mutation_rate" class="form-control-file" id="mutation_rate" placeholder="0.1" required>
+                        <label for="mutation_rate">Mutation Rate</label>
+                        <input type="text" name="mutation_rate" class="form-control-file bg-light" 
+                            id="mutation_rate" placeholder="— auto —" disabled>
                     </div>
                 </div>
             </div>
