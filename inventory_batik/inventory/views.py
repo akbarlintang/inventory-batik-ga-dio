@@ -36,8 +36,10 @@ from statistics import NormalDist
 from scipy.stats import norm
 from statistics import stdev
 import io, base64
+import matplotlib
+matplotlib.use('Agg')
+import matplotlib.pyplot as plt
 import seaborn as sns
-from matplotlib import pyplot as plt
 import random
 from scipy.integrate import quad
 from matplotlib.ticker import FuncFormatter
@@ -1818,7 +1820,7 @@ def inventory_collab_view(request):
                     flike = io.BytesIO()
                     plt.savefig(flike)
                     first_inventory_level_plot = base64.b64encode(flike.getvalue()).decode()
-                    plt.switch_backend('agg')
+                    # plt.switch_backend('agg')
                     plt.close()
 
                     # return HttpResponse(first_R)
@@ -1939,7 +1941,7 @@ def inventory_collab_view(request):
                     flike = io.BytesIO()
                     plt.savefig(flike)
                     inventory_level_plot = base64.b64encode(flike.getvalue()).decode()
-                    plt.switch_backend('agg')
+                    # plt.switch_backend('agg')
                     plt.close()
 
                     if purchases_freq <= 0:
@@ -2194,7 +2196,7 @@ def inventory_collab_view(request):
                 flike = io.BytesIO()
                 plt.savefig(flike)
                 dt['first_inventory_level_plot'] = base64.b64encode(flike.getvalue()).decode()
-                plt.switch_backend('agg')
+                # plt.switch_backend('agg')
                 plt.close()
 
                 # grafik orders lost
@@ -2226,7 +2228,7 @@ def inventory_collab_view(request):
                 flike = io.BytesIO()
                 plt.savefig(flike)
                 dt['inventory_level_plot'] = base64.b64encode(flike.getvalue()).decode()
-                plt.switch_backend('agg')
+                # plt.switch_backend('agg')
                 plt.close()
 
                 # grafik orders lost
@@ -2522,7 +2524,7 @@ def inventory_collab_view(request):
                 flike = io.BytesIO()
                 plt.savefig(flike)
                 inventory_level_plot = base64.b64encode(flike.getvalue()).decode()
-                plt.switch_backend('agg')
+                # plt.switch_backend('agg')
                 plt.close()
 
                 # BEST DATA
@@ -2538,7 +2540,7 @@ def inventory_collab_view(request):
                 flike = io.BytesIO()
                 plt.savefig(flike)
                 inventory_level_plot = base64.b64encode(flike.getvalue()).decode()
-                plt.switch_backend('agg')
+                # plt.switch_backend('agg')
                 plt.close()
 
                 # FIRST DATA
@@ -3459,8 +3461,8 @@ def dio_optimize_hyperparams(product_data, daily_sales, daily_purchases, pack_si
     """
 
     bounds = {
-        'pop_size': (10,  100),
-        'num_gen':  (10,  200),
+        'pop_size': (1,  10),
+        'num_gen':  (1,  10),
         'cr':       (0.40, 0.95),
         'mr':       (0.01, 0.50),
     }
